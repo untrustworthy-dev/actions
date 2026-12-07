@@ -1,5 +1,5 @@
 const semver = require("semver");
-const { numericVersionPattern, maxNumeric } = require("./versioning");
+const { numericVersionPattern, maxNumeric, maxLoose } = require("./versioning");
 
 const MAX_PAGES = 3;
 // A locked dep may target an older version that sits beyond the first few pages,
@@ -19,37 +19,48 @@ function normalizeVersion(value, stripPattern) {
 }
 
 // How a dep's matched strings become comparable versions. parse returns null for a
-// string the scheme can't order (semver never does: maxSatisfying ignores invalid
-// ones). Numeric versions are recorded as stripped; X.Y -> X.Y.0 padding would rewrite them.
+// string the scheme can't order (strict semver never does: maxSatisfying ignores
+// invalid ones). Numeric versions are recorded as stripped; X.Y -> X.Y.0 padding
+// would rewrite them. Loose versions are recorded as written (5.2.0RC3, not 5.2.0-RC3).
 function versionScheme(dep) {
-  if (dep.versioning?.scheme !== "numeric") {
+  const { scheme, parts, loose } = dep.versioning ?? {};
+  if (scheme === "numeric") {
+    const pattern = numericVersionPattern(parts);
     return {
-      parse: (raw) => normalizeVersion(raw, dep.stripPattern),
-      max: (versions) => semver.maxSatisfying(versions, "*", { includePrerelease: true }),
+      parse: (raw) => {
+        const stripped = stripVersion(raw, dep.stripPattern);
+        return pattern.test(stripped) ? stripped : null;
+      },
+      max: maxNumeric,
+      label: `${parts}-part numeric`,
     };
   }
-  const pattern = numericVersionPattern(dep.versioning.parts);
+  if (loose) {
+    return {
+      parse: (raw) => {
+        const version = normalizeVersion(raw, dep.stripPattern);
+        return semver.valid(version, { loose: true }) === null ? null : version;
+      },
+      max: maxLoose,
+      label: "loose semver",
+    };
+  }
   return {
-    parse: (raw) => {
-      const stripped = stripVersion(raw, dep.stripPattern);
-      return pattern.test(stripped) ? stripped : null;
-    },
-    max: maxNumeric,
+    parse: (raw) => normalizeVersion(raw, dep.stripPattern),
+    max: (versions) => semver.maxSatisfying(versions, "*", { includePrerelease: true }),
   };
 }
 
 // A pattern looser than the scheme (eg admitting a -beta suffix or leading zeros)
 // lets through versions that can't be ordered. Warn once per dep, not per item:
 // GitHub only shows the first few annotations of a step.
-function warnSkipped({ core }, dep, skipped) {
+function warnSkipped({ core }, dep, scheme, skipped) {
   if (skipped.length === 0) return;
   const examples = skipped
     .slice(0, 3)
     .map((raw) => `"${raw}"`)
     .join(", ");
-  core.warning(
-    `Skipped ${skipped.length} version(s) from ${dep.repo} that are not ${dep.versioning.parts}-part numeric (eg ${examples}).`,
-  );
+  core.warning(`Skipped ${skipped.length} version(s) from ${dep.repo} that are not ${scheme.label} (eg ${examples}).`);
 }
 
 const archiveUrl = (repo, sha) => `https://github.com/${repo}/archive/${sha}.tar.gz`;
@@ -127,7 +138,7 @@ async function getLatestVersion(deps, dep) {
       if (pages >= maxPages || (dep.lock && candidates.has(dep.lock))) break;
     }
 
-    warnSkipped(deps, dep, skipped);
+    warnSkipped(deps, dep, scheme, skipped);
 
     let version;
     if (dep.lock) {

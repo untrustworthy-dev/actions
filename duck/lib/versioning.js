@@ -1,3 +1,5 @@
+const semver = require("semver");
+
 const SCHEMES = ["semver", "numeric"];
 
 // The opt-in "numeric" versioning scheme, for upstreams whose versions aren't semver
@@ -18,10 +20,47 @@ function compareNumeric(a, b) {
   return 0;
 }
 
-// Highest of the given numeric versions, or null when there are none (mirroring
-// semver.maxSatisfying, so the caller handles both schemes the same way).
-const maxNumeric = (versions) =>
-  versions.reduce((best, v) => (best === null || compareNumeric(v, best) > 0 ? v : best), null);
+// An alphanumeric prerelease identifier split into its prefix and trailing digits
+// (RC10 -> "RC", "10"). No match when it doesn't end in a digit (eg L10N).
+const TRAILING_NUMBER = /^(.*?)(\d+)$/;
+
+// Order two prerelease identifiers as semver does, except that two sharing a prefix
+// compare their trailing numbers numerically (RC10 > RC9) where semver compares them
+// as text. Anything else (eg L10N vs L9N, Beta2 vs RC1) stays semver's textual order.
+function compareIdentifier(a, b) {
+  const x = typeof a === "string" && TRAILING_NUMBER.exec(a);
+  const y = typeof b === "string" && TRAILING_NUMBER.exec(b);
+  if (x && y && x[1] === y[1] && BigInt(x[2]) !== BigInt(y[2])) {
+    return BigInt(x[2]) < BigInt(y[2]) ? -1 : 1;
+  }
+  return semver.compareIdentifiers(a, b);
+}
+
+// Compare loose semver versions (eg SABnzbd's 5.2.0RC3, read as 5.2.0-RC3). A release
+// ranks above its own prereleases, and prereleases compare identifier by identifier;
+// build metadata is ignored, as in semver.
+function compareLoose(a, b) {
+  const x = new semver.SemVer(a, { loose: true });
+  const y = new semver.SemVer(b, { loose: true });
+  const main = x.compareMain(y);
+  if (main !== 0) return main;
+  if (x.prerelease.length === 0 || y.prerelease.length === 0) {
+    return Math.sign(y.prerelease.length - x.prerelease.length);
+  }
+  for (let i = 0; i < Math.min(x.prerelease.length, y.prerelease.length); i++) {
+    const order = compareIdentifier(x.prerelease[i], y.prerelease[i]);
+    if (order !== 0) return order;
+  }
+  return Math.sign(x.prerelease.length - y.prerelease.length);
+}
+
+// Highest of the given versions by compare, or null when there are none (mirroring
+// semver.maxSatisfying, so the caller handles every scheme the same way).
+const maxBy = (compare) => (versions) =>
+  versions.reduce((best, v) => (best === null || compare(v, best) > 0 ? v : best), null);
+
+const maxNumeric = maxBy(compareNumeric);
+const maxLoose = maxBy(compareLoose);
 
 // Validate a dep's optional "versioning" block; absent means semver. A commit dep
 // compares no versions, so versioning there is dead config.
@@ -35,7 +74,7 @@ function validateVersioning(dep, type) {
   if (typeof dep.versioning !== "object" || dep.versioning === null || Array.isArray(dep.versioning)) {
     throw new Error(`Dep "${dep.name}" requires an object "versioning".`);
   }
-  const { scheme, parts, ...rest } = dep.versioning;
+  const { scheme, parts, loose, ...rest } = dep.versioning;
   if (Object.keys(rest).length > 0) {
     throw new Error(`Dep "${dep.name}" "versioning" has unknown field(s): ${Object.keys(rest).join(", ")}.`);
   }
@@ -51,7 +90,21 @@ function validateVersioning(dep, type) {
     if (parts !== undefined) {
       throw new Error(`Dep "${dep.name}" sets "parts" but versioning scheme is "semver"; only "numeric" uses it.`);
     }
+    if (loose !== undefined && typeof loose !== "boolean") {
+      throw new Error(`Dep "${dep.name}" "versioning" requires a boolean "loose".`);
+    }
+    if (loose && dep.lock) {
+      if (typeof dep.lock !== "string") {
+        throw new Error(`Dep "${dep.name}" with "loose" versioning requires a string "lock".`);
+      }
+      if (semver.valid(dep.lock, { loose: true }) === null) {
+        throw new Error(`Dep "${dep.name}" lock "${dep.lock}" is not a loose semver version.`);
+      }
+    }
     return;
+  }
+  if (loose !== undefined) {
+    throw new Error(`Dep "${dep.name}" sets "loose" but versioning scheme is "numeric"; only "semver" uses it.`);
   }
   if (!Number.isInteger(parts) || parts < 1) {
     throw new Error(`Dep "${dep.name}" "numeric" versioning requires a positive integer "parts".`);
@@ -68,4 +121,4 @@ function validateVersioning(dep, type) {
   }
 }
 
-module.exports = { numericVersionPattern, maxNumeric, validateVersioning };
+module.exports = { numericVersionPattern, maxNumeric, maxLoose, validateVersioning };

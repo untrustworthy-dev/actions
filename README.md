@@ -118,6 +118,13 @@ The action takes no input or output parameters; everything is driven by the conf
       "includePrereleases": true
     },
     {
+      "name": "echo",
+      "repo": "umbrella/echo",
+      "pattern": "^\\d+\\.\\d+\\.\\d+([A-Za-z]+\\d+)?$",
+      "versioning": { "scheme": "semver", "loose": true },
+      "includePrereleases": true
+    },
+    {
       "name": "wheel",
       "repo": "acme/wheel",
       "type": "commit",
@@ -138,12 +145,14 @@ The action takes no input or output parameters; everything is driven by the conf
 | `assetPattern` | no | Regex matched against release **asset filenames** to select which artifact to download (e.g. a specific architecture). Exactly one asset must match — zero or multiple matches fail the run loudly. Only valid for `type: release`; rejected for `tag`/`commit` (they have no release assets). |
 | `commit` | yes for `commit` | The commit SHA (7–40 hex chars) to pin to. The SHA is recorded as the dependency's `version`. |
 | `lock` | no | Freeze the dependency at this exact version string. duck will not auto-update it, and emits a visible notice on every run. |
-| `versioning` | no (default `{ "scheme": "semver" }`) | How matched versions are ordered to find the newest. `semver` orders by semantic version. `{ "scheme": "numeric", "parts": N }` is for upstreams that aren't semver, e.g. `1.2.3.4` (see below). Not valid for `commit`. |
+| `versioning` | no (default `{ "scheme": "semver" }`) | How matched versions are ordered to find the newest. `semver` orders by semantic version; add `"loose": true` for semver-like tags such as `5.2.0RC3` (see below). `{ "scheme": "numeric", "parts": N }` is for upstreams that aren't semver, e.g. `1.2.3.4` (see below). Not valid for `commit`. |
 | `includePrereleases` | no (default `false`) | Also consider releases GitHub flags as prereleases. Drafts are always skipped. `release` only; rejected for `tag`/`commit` (they have no prerelease flag). |
 
 **Artifact selection.** When `assetPattern` is set, duck downloads the matching release asset. Otherwise it falls back to GitHub's auto-generated source archive at the resolved **commit** SHA (`https://github.com/<owner>/<repo>/archive/<sha>.tar.gz`), which GitHub guarantees is byte-stable. For `release`/`tag` deps without `assetPattern`, duck resolves the matched tag to its commit so the recorded URL is stable.
 
 **Numeric versioning.** With `{ "scheme": "numeric", "parts": N }`, a stripped version must be exactly `N` dot-separated integers with no leading zeros or suffix (`3.1.0.5799` for `parts: 4`, but not `3.1.0`, `3.1.0.05799` or `3.1.0.5799-beta`); other matches are skipped, with one warning per run. Versions compare field by field as numbers and are recorded as written, without `.0` padding. Prereleases come from `includePrereleases`, and a `lock` must have the same shape.
+
+**Loose semver.** With `{ "scheme": "semver", "loose": true }`, versions are parsed by semver's loose rules, so a prerelease suffix needs no hyphen (`5.2.0RC3` reads as `5.2.0-RC3`); matches loose semver can't parse are skipped, with one warning per run. Versions are ordered as semver orders them, so a release ranks above its prereleases, except that two prerelease identifiers with the same prefix compare their trailing numbers numerically (`RC10` > `RC9`, where semver compares text). Identifiers that don't end in a number keep semver's text order (`L10N` < `L9N`), as do identifiers with different prefixes (`Beta2` < `RC1`). Versions are recorded as written, and a `lock` must parse as loose semver.
 
 **Integrity vs. locking.** Every dependency is *integrity-pinned*: the manifest records the artifact's SHA-256 and the build verifies it. *Locking* (`lock`, or `type: commit`) is the separate, stronger choice of holding a dependency at a chosen version so duck never bumps it.
 
